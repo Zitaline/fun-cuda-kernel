@@ -62,41 +62,41 @@ __device__ __forceinline__ float warp_reduce_max_f32(float val)
     return val;
 }
 
-template <const int NTHREADS = 256>
+template <const int NUM_THREADS = 256>
 __device__ float block_reduce_sum_f32(float val)
 {
-    int tid = theadIdx.x;
-    int lane_id = tid % WARP_SZ;
-    int warp_id = tid / WARP_SZ;
+    int tid = threadIdx.x;
+    int lane_idx = tid % WARP_SZ;
+    int warp_idx = tid / WARP_SZ;
     constexpr int NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
     static __shared__ float smem[NUM_WARPS];
 
     val = warp_reduce_sum_f32<NUM_WARPS>(val);
-    if (lane == 0)
-        smem[warp_id] = val;
+    if (lane_idx == 0)
+        smem[warp_idx] = val;
     __syncthreads();
 
-    val = (lane < NUM_WARPS) ? smem[lane_id] : 0.0f;
+    val = (lane_idx < NUM_WARPS) ? smem[lane_idx] : 0.0f;
     val = warp_reduce_sum_f32<NUM_WARPS>(val);
     val = __shfl_sync(0xffffffff, val, 0, 32);
     return val;
 }
 
-template <const int NTHREADS = 256>
+template <const int NUM_THREADS = 256>
 __device__ float block_reduce_max_f32(float val)
 {
-    int tid = theadIdx.x;
-    int lane_id = tid % WARP_SZ;
-    int warp_id = tid / WARP_SZ;
+    int tid = threadIdx.x;
+    int lane_idx = tid % WARP_SZ;
+    int warp_idx = tid / WARP_SZ;
     constexpr int NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
     static __shared__ float smem[NUM_WARPS];
 
     val = warp_reduce_max_f32<NUM_WARPS>(val);
-    if (lane == 0)
-        smem[warp_id] = val;
+    if (lane_idx == 0)
+        smem[warp_idx] = val;
     __syncthreads();
 
-    val = (lane < NUM_WARPS) ? smem[lane_id] : -FLT_MAX;
+    val = (lane_idx < NUM_WARPS) ? smem[lane_idx] : -FLT_MAX;
     val = warp_reduce_max_f32<NUM_WARPS>(val);
     val = __shfl_sync(0xffffffff, val, 0, 32);
     return val;
@@ -113,7 +113,7 @@ __global__ void softmax_f32_per_token_kernel(float *x, float *y, int N)
     int tid = threadIdx.x;
     int idx = tid + blockDim.x * blockIdx.x;
     float exp_val = (idx < N) ? expf(x[idx]) : 0.0f;
-    float exp_sum = block_reduce_sum<NUM_THREADS>(exp_val);
+    float exp_sum = block_reduce_sum_f32<NUM_THREADS>(exp_val);
     if (idx < N)
         y[idx] = exp_val / exp_sum;
 }
@@ -130,7 +130,7 @@ __global__ void softmax_f32x4_per_token_kernel(float *x, float *y, int N)
     reg_exp.z = (idx + 2 < N) ? exp(reg.z) : 0.0f;
     reg_exp.w = (idx + 3 < N) ? exp(reg.w) : 0.0f;
     float exp_val = reg.x + reg.y + reg.z + reg.w;
-    float exp_sum = block_reduce_sum<NUM_THREADS>(exp_val);
+    float exp_sum = block_reduce_sum_f32<NUM_THREADS>(exp_val);
     if (idx + 3 < N)
     {
         float4 reg_y;
@@ -148,9 +148,9 @@ __global__ void safe_softmax_f32_per_token_kernel(float *x, float *y, int N)
     int tid = threadIdx.x;
     int idx = tid + blockDim.x * blockIdx.x;
     float val = (idx < N) ? x[idx] : -FLT_MAX;
-    float max_val = block_reduce_max<NUM_THREADS>(exp_val);
+    float max_val = block_reduce_max_f32<NUM_THREADS>(val);
     float exp_val = (idx < N) ? expf(val - max_val) : 0.0f;
-    float exp_sum = block_reduce_sum<NUM_THREADS>(exp_val);
+    float exp_sum = block_reduce_sum_f32<NUM_THREADS>(exp_val);
     if (idx < N)
         y[idx] = exp_val / exp_sum;
 }
@@ -160,13 +160,13 @@ __global__ void safe_softmax_f32x4_per_token_kernel(float *x, float *y, int N)
 {
     int tid = threadIdx.x;
     int idx = 4 * (tid + blockDim.x * blockIdx.x);
-    float4 reg_x = FLOAT4(x[idx]);
-    reg_x.x = (idx + 0 < N) ? reg_x.x : -FLT_MAX;
-    reg_x.y = (idx + 1 < N) ? reg_x.y : -FLT_MAX;
-    reg_x.z = (idx + 2 < N) ? reg_x.z : -FLT_MAX;
-    reg_x.w = (idx + 3 < N) ? reg_x.w : -FLT_MAX;
-    float val = fmax(reg_x.x, fmax(reg_x.y, fmax(reg_x.z, reg_x.w)));
-    float max_val = block_reduce_max<NUM_THREADS>(val);
+    float4 reg = FLOAT4(x[idx]);
+    reg.x = (idx + 0 < N) ? reg.x : -FLT_MAX;
+    reg.y = (idx + 1 < N) ? reg.y : -FLT_MAX;
+    reg.z = (idx + 2 < N) ? reg.z : -FLT_MAX;
+    reg.w = (idx + 3 < N) ? reg.w : -FLT_MAX;
+    float val = fmax(reg.x, fmax(reg.y, fmax(reg.z, reg.w)));
+    float max_val = block_reduce_max_f32<NUM_THREADS>(val);
 
     float4 reg_exp;
     reg_exp.x = (idx < N) ? exp(reg.x - max_val) : 0.0f;
@@ -174,7 +174,7 @@ __global__ void safe_softmax_f32x4_per_token_kernel(float *x, float *y, int N)
     reg_exp.z = (idx + 2 < N) ? exp(reg.z - max_val) : 0.0f;
     reg_exp.w = (idx + 3 < N) ? exp(reg.w - max_val) : 0.0f;
     float exp_val = reg.x + reg.y + reg.z + reg.w;
-    float exp_sum = block_reduce_sum<NUM_THREADS>(exp_val);
+    float exp_sum = block_reduce_sum_f32<NUM_THREADS>(exp_val);
     if (idx + 3 < N)
     {
         float4 reg_y;
@@ -187,9 +187,9 @@ __global__ void safe_softmax_f32x4_per_token_kernel(float *x, float *y, int N)
 }
 
 template <const int NUM_THREADS = 256>
-__global__ void online_safe_softmax_f32_per_token_kernel(const float *x, float *y, int N)
+__global__ void online_safe_softmax_f32_per_token_kernel(float *x, float *y, int N)
 {
-    constexpr NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
+    constexpr int NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
     int tid = threadIdx.x;
     int idx = tid + blockDim.x * blockIdx.x;
     int warp_idx = tid / WARP_SZ;
@@ -199,7 +199,7 @@ __global__ void online_safe_softmax_f32_per_token_kernel(const float *x, float *
     val.d = tid < N ? 1.0f : 0.0f;
     MD res = warp_reduce_md_op<NUM_WARPS>(val);
     __shared__ MD smem[NUM_WARPS];
-    if (lane_id == 0)
+    if (lane_idx == 0)
         smem[warp_idx] = res;
     __syncthreads();
     if (warp_idx == 0)
@@ -217,15 +217,15 @@ __global__ void online_safe_softmax_f32_per_token_kernel(const float *x, float *
 }
 
 template <const int NUM_THREADS = 256 / 4>
-__global__ void online_safe_softmax_f32x4_per_token_kernel(const float *x, float *y, int N)
+__global__ void online_safe_softmax_f32x4_per_token_kernel(float *x, float *y, int N)
 {
-    constexpr NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
+    constexpr int NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
     int tid = threadIdx.x;
     int idx = (tid + blockDim.x * blockIdx.x) * 4;
     int warp_idx = tid / WARP_SZ;
     int lane_idx = tid % WARP_SZ;
     float4 reg_x = FLOAT4(x[idx]);
-    float4 reg_val;
+    float4 reg;
     reg.x = (idx + 0 < N) ? reg_x.x : -FLT_MAX;
     reg.y = (idx + 1 < N) ? reg_x.y : -FLT_MAX;
     reg.z = (idx + 2 < N) ? reg_x.z : -FLT_MAX;
@@ -243,7 +243,7 @@ __global__ void online_safe_softmax_f32x4_per_token_kernel(const float *x, float
     val.d = exp_val;
     MD res = warp_reduce_md_op<NUM_WARPS>(val);
     __shared__ MD smem[NUM_WARPS];
-    if (lane_id == 0)
+    if (lane_idx == 0)
         smem[warp_idx] = res;
     __syncthreads();
     if (warp_idx == 0)
@@ -271,7 +271,7 @@ torch::Tensor forward(torch::Tensor X)
 {
     const int N = X.size(0);
     const int h = X.size(1);
-    auto Y = torch::zero_like(X);
+    auto Y = torch::zeros_like(X);
     torch::Device device(torch::kCUDA);
     Y = Y.to(device);
     dim3 grid(N);
