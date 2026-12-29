@@ -69,17 +69,17 @@ __device__ float block_reduce_sum_f32(float val)
     int lane_idx = tid % WARP_SZ;
     int warp_idx = tid / WARP_SZ;
     constexpr int NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
-    static __shared__ float smem[NUM_WARPS];
+    __shared__ float smem[NUM_WARPS];
 
-    val = warp_reduce_sum_f32<NUM_WARPS>(val);
+    float value = warp_reduce_sum_f32<NUM_WARPS>(val);
     if (lane_idx == 0)
-        smem[warp_idx] = val;
+        smem[warp_idx] = value;
     __syncthreads();
 
-    val = (lane_idx < NUM_WARPS) ? smem[lane_idx] : 0.0f;
-    val = warp_reduce_sum_f32<NUM_WARPS>(val);
-    val = __shfl_sync(0xffffffff, val, 0, 32);
-    return val;
+    value = (lane_idx < NUM_WARPS) ? smem[lane_idx] : 0.0f;
+    value = warp_reduce_sum_f32<NUM_WARPS>(value);
+    value = __shfl_sync(0xffffffff, value, 0, 32);
+    return value;
 }
 
 template <const int NUM_THREADS = 256>
@@ -91,15 +91,15 @@ __device__ float block_reduce_max_f32(float val)
     constexpr int NUM_WARPS = (NUM_THREADS + WARP_SZ - 1) / WARP_SZ;
     static __shared__ float smem[NUM_WARPS];
 
-    val = warp_reduce_max_f32<NUM_WARPS>(val);
+    float value = warp_reduce_max_f32<NUM_WARPS>(val);
     if (lane_idx == 0)
         smem[warp_idx] = val;
     __syncthreads();
 
-    val = (lane_idx < NUM_WARPS) ? smem[lane_idx] : -FLT_MAX;
-    val = warp_reduce_max_f32<NUM_WARPS>(val);
-    val = __shfl_sync(0xffffffff, val, 0, 32);
-    return val;
+    value = (lane_idx < NUM_WARPS) ? smem[lane_idx] : -FLT_MAX;
+    value = warp_reduce_max_f32<NUM_WARPS>(value);
+    value = __shfl_sync(0xffffffff, value, 0, 32);
+    return value;
 }
 
 // NOTE: softmax per-token
@@ -270,12 +270,17 @@ __global__ void online_safe_softmax_f32x4_per_token_kernel(float *x, float *y, i
 torch::Tensor forward(torch::Tensor X)
 {
     const int N = X.size(0);
-    constexpr int h = X.size(1);
+    const int h = X.size(1);
     auto Y = torch::zeros_like(X);
     torch::Device device(torch::kCUDA);
     Y = Y.to(device);
     dim3 grid(N);
     dim3 block(h);
-    softmax_f32_per_token_kernel<h><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), N);
+    // softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
+    softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
+    // safe_softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
+    safe_softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
+    online_safe_softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
+    online_safe_softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
     return Y;
 }
