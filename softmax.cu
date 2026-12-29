@@ -234,11 +234,11 @@ __global__ void online_safe_softmax_f32x4_per_token_kernel(float *x, float *y, i
     val.m = fmax(reg.x, fmax(reg.y, fmax(reg.z, reg.w)));
 
     float4 reg_exp;
-    reg_exp.x = (idx < N) ? expf(reg.x - val.m) : 0.0f;
+    reg_exp.x = (idx + 0 < N) ? expf(reg.x - val.m) : 0.0f;
     reg_exp.y = (idx + 1 < N) ? expf(reg.y - val.m) : 0.0f;
     reg_exp.z = (idx + 2 < N) ? expf(reg.z - val.m) : 0.0f;
     reg_exp.w = (idx + 3 < N) ? expf(reg.w - val.m) : 0.0f;
-    float exp_val = reg.x + reg.y + reg.z + reg.w;
+    float exp_val = reg_exp.x + reg_exp.y + reg_exp.z + reg_exp.w;
 
     val.d = exp_val;
     MD res = warp_reduce_md_op<WARP_SZ>(val);
