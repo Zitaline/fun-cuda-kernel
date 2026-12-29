@@ -270,12 +270,12 @@ __global__ void online_safe_softmax_f32x4_per_token_kernel(float *x, float *y, i
 torch::Tensor forward(torch::Tensor X)
 {
     const int N = X.size(0);
-    const int h = X.size(1);
+    constexpr int h = X.size(1);
     auto Y = torch::zeros_like(X);
     torch::Device device(torch::kCUDA);
     Y = Y.to(device);
     dim3 grid(N);
     dim3 block(h);
-    softmax_f32_per_token_kernel<<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), N);
+    softmax_f32_per_token_kernel<h><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), N);
     return Y;
 }

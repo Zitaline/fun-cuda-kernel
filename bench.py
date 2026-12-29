@@ -11,7 +11,7 @@ cuda_kernel = load(
     extra_cuda_cflags=["-O2"],
 )
 
-seq_len = 64
+seq_len = 1
 head_embd = 128
 
 x = torch.randn(seq_len, head_embd, dtype=torch.float).cuda()
