@@ -1,4 +1,6 @@
-torch::Tensor forward(torch::Tensor q, torch::Tensor k, torch::Tensor v);
+#include <torch/extension.h>
+
+torch::Tensor forward(torch::Tensor x);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
