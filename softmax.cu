@@ -125,11 +125,11 @@ __global__ void softmax_f32x4_per_token_kernel(float *x, float *y, int N)
     int idx = 4 * (tid + blockDim.x * blockIdx.x);
     float4 reg = FLOAT4(x[idx]);
     float4 reg_exp;
-    reg_exp.x = (idx < N) ? exp(reg.x) : 0.0f;
-    reg_exp.y = (idx + 1 < N) ? exp(reg.y) : 0.0f;
-    reg_exp.z = (idx + 2 < N) ? exp(reg.z) : 0.0f;
-    reg_exp.w = (idx + 3 < N) ? exp(reg.w) : 0.0f;
-    float exp_val = reg.x + reg.y + reg.z + reg.w;
+    reg_exp.x = (idx + 0 < N) ? expf(reg.x) : 0.0f;
+    reg_exp.y = (idx + 1 < N) ? expf(reg.y) : 0.0f;
+    reg_exp.z = (idx + 2 < N) ? expf(reg.z) : 0.0f;
+    reg_exp.w = (idx + 3 < N) ? expf(reg.w) : 0.0f;
+    float exp_val = reg_exp.x + reg_exp.y + reg_exp.z + reg_exp.w;
     float exp_sum = block_reduce_sum_f32<NUM_THREADS>(exp_val);
     if (idx + 3 < N)
     {
@@ -169,11 +169,11 @@ __global__ void safe_softmax_f32x4_per_token_kernel(float *x, float *y, int N)
     float max_val = block_reduce_max_f32<NUM_THREADS>(val);
 
     float4 reg_exp;
-    reg_exp.x = (idx < N) ? exp(reg.x - max_val) : 0.0f;
-    reg_exp.y = (idx + 1 < N) ? exp(reg.y - max_val) : 0.0f;
-    reg_exp.z = (idx + 2 < N) ? exp(reg.z - max_val) : 0.0f;
-    reg_exp.w = (idx + 3 < N) ? exp(reg.w - max_val) : 0.0f;
-    float exp_val = reg.x + reg.y + reg.z + reg.w;
+    reg_exp.x = (idx < N) ? expf(reg.x - max_val) : 0.0f;
+    reg_exp.y = (idx + 1 < N) ? expf(reg.y - max_val) : 0.0f;
+    reg_exp.z = (idx + 2 < N) ? expf(reg.z - max_val) : 0.0f;
+    reg_exp.w = (idx + 3 < N) ? expf(reg.w - max_val) : 0.0f;
+    float exp_val = reg_exp.x + reg_exp.y + reg_exp.z + reg_exp.w;
     float exp_sum = block_reduce_sum_f32<NUM_THREADS>(exp_val);
     if (idx + 3 < N)
     {
@@ -197,23 +197,23 @@ __global__ void online_safe_softmax_f32_per_token_kernel(float *x, float *y, int
     MD val;
     val.m = tid < N ? x[idx] : -FLT_MAX;
     val.d = tid < N ? 1.0f : 0.0f;
-    MD res = warp_reduce_md_op<NUM_WARPS>(val);
+    MD res = warp_reduce_md_op<WARP_SZ>(val);
     __shared__ MD smem[NUM_WARPS];
     if (lane_idx == 0)
         smem[warp_idx] = res;
     __syncthreads();
     if (warp_idx == 0)
     {
-        res = (lane_idx < NUM_WARPS) ? smem[lane_idx] : MD{-FLT_MAX, 0.0f};
-        res = warp_reduce_md_op<NUM_WARPS>(res);
+        MD blcok_res = (lane_idx < NUM_WARPS) ? smem[lane_idx] : MD{-FLT_MAX, 0.0f};
+        blcok_res = warp_reduce_md_op<NUM_WARPS>(blcok_res);
         if (tid == 0)
-            smem[0] = res;
+            smem[0] = blcok_res;
     }
     __syncthreads();
-    res = smem[0];
-    float d_total_inv = __fdividef(1.0f, res.d);
+    MD final_res = smem[0];
+    float d_total_inv = __fdividef(1.0f, final_res.d);
     if (idx < N)
-        y[idx] = exp(val.m - res.m) * d_total_inv;
+        y[idx] = __expf(x[idx] - final_res.m) * d_total_inv;
 }
 
 template <const int NUM_THREADS = 256 / 4>
@@ -234,14 +234,14 @@ __global__ void online_safe_softmax_f32x4_per_token_kernel(float *x, float *y, i
     val.m = fmax(reg.x, fmax(reg.y, fmax(reg.z, reg.w)));
 
     float4 reg_exp;
-    reg_exp.x = (idx < N) ? exp(reg.x - val.m) : 0.0f;
-    reg_exp.y = (idx + 1 < N) ? exp(reg.y - val.m) : 0.0f;
-    reg_exp.z = (idx + 2 < N) ? exp(reg.z - val.m) : 0.0f;
-    reg_exp.w = (idx + 3 < N) ? exp(reg.w - val.m) : 0.0f;
+    reg_exp.x = (idx < N) ? expf(reg.x - val.m) : 0.0f;
+    reg_exp.y = (idx + 1 < N) ? expf(reg.y - val.m) : 0.0f;
+    reg_exp.z = (idx + 2 < N) ? expf(reg.z - val.m) : 0.0f;
+    reg_exp.w = (idx + 3 < N) ? expf(reg.w - val.m) : 0.0f;
     float exp_val = reg.x + reg.y + reg.z + reg.w;
 
     val.d = exp_val;
-    MD res = warp_reduce_md_op<NUM_WARPS>(val);
+    MD res = warp_reduce_md_op<WARP_SZ>(val);
     __shared__ MD smem[NUM_WARPS];
     if (lane_idx == 0)
         smem[warp_idx] = res;
@@ -259,10 +259,10 @@ __global__ void online_safe_softmax_f32x4_per_token_kernel(float *x, float *y, i
     if (idx < N)
     {
         float4 reg_y;
-        reg_y.x = exp(reg.x - res.m) * d_total_inv;
-        reg_y.y = exp(reg.y - res.m) * d_total_inv;
-        reg_y.z = exp(reg.z - res.m) * d_total_inv;
-        reg_y.w = exp(reg.w - res.m) * d_total_inv;
+        reg_y.x = expf(reg.x - res.m) * d_total_inv;
+        reg_y.y = expf(reg.y - res.m) * d_total_inv;
+        reg_y.z = expf(reg.z - res.m) * d_total_inv;
+        reg_y.w = expf(reg.w - res.m) * d_total_inv;
         FLOAT4(y[idx]) = reg_y;
     }
 }
@@ -276,11 +276,11 @@ torch::Tensor forward(torch::Tensor X)
     Y = Y.to(device);
     dim3 grid(N);
     dim3 block(h);
-    // softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
-    softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
-    // safe_softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
-    safe_softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
-    online_safe_softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
-    online_safe_softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);
+    // softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);                   // passed
+    // softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);             // passed
+    // safe_softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);              // passed
+    // safe_softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);        // passed
+    // online_safe_softmax_f32_per_token_kernel<128><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h);       // passed
+    online_safe_softmax_f32x4_per_token_kernel<128 / 4><<<grid, block>>>(X.data_ptr<float>(), Y.data_ptr<float>(), h); // passed
     return Y;
 }
